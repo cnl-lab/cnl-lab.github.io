@@ -15,8 +15,8 @@ SCHEDULE_DATA_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/gviz/tq?
 def get_current_week_dates():
     """현재 주의 일~토 날짜 반환 (KST 기준)"""
     # UTC 시간을 KST로 변환 (GitHub Actions에서 실행될 때 시간대 문제 해결)
-    utc_now = datetime.datetime.utcnow()
-    kst_now = utc_now + datetime.timedelta(hours=9)
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    kst_now = datetime.datetime.now(kst)
     today = kst_now.date()
 
     # 일요일 찾기 (weekday: 월=0, 일=6)
@@ -191,8 +191,8 @@ def generate_cell_html(morning_schedule, afternoon_schedule=None, day_idx=None):
 def generate_html(employees, schedules, week_dates):
     """HTML 파일 생성"""
     # 한국 시간 계산
-    utc_now = datetime.datetime.utcnow()
-    kst_now = utc_now + datetime.timedelta(hours=9)
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    kst_now = datetime.datetime.now(kst)
     update_time = kst_now.strftime("%Y-%m-%d %H:%M:%S")
 
     # 주간 날짜 범위 문자열
