@@ -1,6 +1,8 @@
 import requests
 import csv
 import datetime
+import html
+import sys
 from io import StringIO
 
 # ============================================================
@@ -31,17 +33,31 @@ def get_current_week_dates():
 
     return week_dates
 
+class DataFetchError(Exception):
+    """Google Sheet 데이터를 정상적으로 가져오지 못한 경우"""
+
+
 def fetch_csv_data(url):
-    """Google Sheet에서 CSV 데이터 가져오기"""
+    """Google Sheet에서 CSV 데이터 가져오기
+
+    접근 거부(403), 오류 페이지(HTML) 등 CSV가 아닌 응답은 DataFetchError로 처리한다.
+    (오류 페이지를 CSV로 파싱하면 HTML/JS 조각이 직원 이름으로 표에 들어간다.)
+    """
     try:
-        response = requests.get(url)
-        response.encoding = 'utf-8'
-        reader = csv.reader(StringIO(response.text))
-        rows = list(reader)
-        return rows
-    except Exception as e:
-        print(f"데이터 가져오기 실패: {e}")
-        return []
+        response = requests.get(url, timeout=30)
+    except requests.RequestException as e:
+        raise DataFetchError(f"요청 실패: {e}") from e
+
+    content_type = response.headers.get("Content-Type", "")
+    if response.status_code != 200:
+        raise DataFetchError(f"HTTP {response.status_code} ({content_type})")
+
+    response.encoding = 'utf-8'
+    text = response.text
+    if "text/csv" not in content_type or text.lstrip().startswith("<"):
+        raise DataFetchError(f"CSV가 아닌 응답 ({content_type})")
+
+    return list(csv.reader(StringIO(text)))
 
 def parse_employees(rows):
     """직원 데이터 파싱"""
@@ -52,9 +68,12 @@ def parse_employees(rows):
     # 첫 행은 헤더, 두 번째 행부터 데이터
     for row in rows[1:]:
         if len(row) >= 2:
+            name = row[1].strip()
+            if not name:
+                continue
             employees.append({
                 "email": row[0].strip(),
-                "name": row[1].strip(),
+                "name": html.escape(name),
                 "note": row[2].strip() if len(row) > 2 else ""
             })
     return employees
@@ -71,12 +90,13 @@ def parse_schedules(rows):
             try:
                 schedules.append({
                     "id": row[0].strip(),
-                    "name": row[1].strip(),
+                    # 화면에 그대로 출력되는 값은 HTML 이스케이프 (폼 입력값 보호)
+                    "name": html.escape(row[1].strip()),
                     "email": row[2].strip(),
-                    "type": row[3].strip(),  # 연차, 출장, 외근 등
+                    "type": html.escape(row[3].strip()),  # 연차, 출장, 외근 등
                     "start_date": row[4].strip(),
                     "end_date": row[5].strip(),
-                    "reason": row[6].strip() if len(row) > 6 else "",
+                    "reason": html.escape(row[6].strip()) if len(row) > 6 else "",
                     "location": row[7].strip() if len(row) > 7 else "",
                     "status": row[8].strip() if len(row) > 8 else ""
                 })
@@ -188,8 +208,8 @@ def generate_cell_html(morning_schedule, afternoon_schedule=None, day_idx=None):
 
     return ''
 
-def generate_html(employees, schedules, week_dates):
-    """HTML 파일 생성"""
+def generate_html(employees, schedules, week_dates, error_message=None):
+    """HTML 파일 생성 (error_message가 있으면 표 대신 오류 안내를 표시)"""
     # 한국 시간 계산
     kst = datetime.timezone(datetime.timedelta(hours=9))
     kst_now = datetime.datetime.now(kst)
@@ -246,6 +266,11 @@ def generate_html(employees, schedules, week_dates):
                     <td>{emp["name"]}</td>
                     {cells}</tr>
                 '''
+
+    if error_message:
+        body_rows = f'''<tr>
+                    <td colspan="8" style="padding: 40px; color: #c62828;">{html.escape(error_message)}</td>
+                    </tr>'''
 
     html_content = f'''<!DOCTYPE html>
 <html lang="ko">
@@ -612,15 +637,24 @@ def main():
     print(f"대상 주간: {week_dates[0]} ~ {week_dates[4]}")
 
     # 2. Google Sheet에서 데이터 가져오기
-    print(">>> 직원 데이터 가져오는 중...")
-    emp_rows = fetch_csv_data(EMP_DATA_URL)
-    employees = parse_employees(emp_rows)
-    print(f"직원 수: {len(employees)}")
+    try:
+        print(">>> 직원 데이터 가져오는 중...")
+        employees = parse_employees(fetch_csv_data(EMP_DATA_URL))
+        print(f"직원 수: {len(employees)}")
 
-    print(">>> 일정 데이터 가져오는 중...")
-    schedule_rows = fetch_csv_data(SCHEDULE_DATA_URL)
-    schedules = parse_schedules(schedule_rows)
-    print(f"일정 수: {len(schedules)}")
+        print(">>> 일정 데이터 가져오는 중...")
+        schedules = parse_schedules(fetch_csv_data(SCHEDULE_DATA_URL))
+        print(f"일정 수: {len(schedules)}")
+    except DataFetchError as e:
+        # 깨진 표 대신 안내 문구를 게시하고, 실패 코드로 종료해 Actions에서 알 수 있게 한다.
+        print(f"::error::Google Sheet 데이터를 가져오지 못했습니다: {e}")
+        generate_html([], [], week_dates,
+                      error_message="일정 데이터를 불러오지 못했습니다. (Google Sheet 접근 오류)")
+        sys.exit(1)
+
+    if not employees:
+        print("::error::직원 데이터가 비어 있습니다 (emp_data 시트 확인 필요)")
+        sys.exit(1)
 
     # 3. HTML 생성
     generate_html(employees, schedules, week_dates)

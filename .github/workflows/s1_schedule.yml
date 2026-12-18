@@ -30,13 +30,22 @@ jobs:
         run: pip install requests
 
       - name: 주간 일정 HTML 생성
+        id: build
+        # 시트 접근 실패 시 안내 페이지를 만들고 실패 코드로 종료한다 (작업은 실패로 표시됨)
         run: python build_s1.py
 
       - name: 결과 커밋 및 푸시
+        # 생성 실패 시에도 깨진 표 대신 안내 페이지를 게시하기 위해 실행
+        if: ${{ !cancelled() }}
         run: |
+          # 'Last Update' 시각만 바뀐 경우는 커밋하지 않음 (불필요한 커밋/배포 방지)
+          if git diff --quiet -I 'Last Update:' -- s1.html; then
+            echo "변경된 일정 없음 - 커밋 생략"
+            exit 0
+          fi
           git config --global user.name 'ScheduleBot'
           git config --global user.email 'bot@noreply.github.com'
           git add s1.html
-          git commit -m "Update s1.html" || exit 0
+          git commit -m "Update s1.html"
           git pull --rebase
           git push
